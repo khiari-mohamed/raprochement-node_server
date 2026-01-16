@@ -1,0 +1,302 @@
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+  
+  // Production connection pooling configuration
+  // Uses PgBouncer or similar proxy for connection pooling
+  // Set via DATABASE_POOL_SIZE and DATABASE_CONNECTION_LIMIT env vars
+  // Default: 5 connections per pool, 20 total connections
+  // Adjust based on concurrent users and server capacity
+}
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  username      String?   @unique
+  password      String
+  name          String?
+  role          String    @default("user")
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  sessions      Session[]
+  auditLogs     AuditLog[]
+  reconciliations Reconciliation[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  token     String   @unique
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+}
+
+model UploadedFile {
+  id          String   @id @default(cuid())
+  filename    String
+  originalName String
+  fileType    String
+  mimeType    String
+  size        Int
+  path        String
+  status      String   @default("uploaded")
+  uploadedBy  String?
+  uploadedAt  DateTime @default(now())
+  
+  bankTransactions      BankTransaction[]
+  accountingTransactions AccountingTransaction[]
+  reconciliationsAsBank Reconciliation[] @relation("BankFile")
+  reconciliationsAsAccounting Reconciliation[] @relation("AccountingFile")
+}
+
+model Reconciliation {
+  id                    String   @id @default(cuid())
+  
+  bankFileId            String
+  accountingFileId      String
+  
+  bankTotal             Float    @default(0.0)
+  accountingTotal       Float    @default(0.0)
+  matchedCount          Int      @default(0)
+  suspenseCount         Int      @default(0)
+  initialGap            Float    @default(0.0)
+  residualGap           Float    @default(0.0)
+  coverageRatio         Float    @default(0.0)
+  aiAssistedMatches     Int      @default(0)
+  
+  explainedGap          Float    @default(0.0)
+  bankSuspenseTotal     Float    @default(0.0)
+  accountingSuspenseTotal Float  @default(0.0)
+  coveragePercentage    Float    @default(0.0)
+  
+  processingTime        Float?
+  manualInterventions   Int      @default(0)
+  matchAccuracy         Float    @default(0.0)
+  duplicateCount        Int      @default(0)
+  validationErrors      Json?
+  
+  status                String   @default("processing")
+  errorMessage          String?
+  rulesUsed             Json?
+  
+  reportPath            String?
+  reportGenerated       Boolean  @default(false)
+  
+  createdBy             String   @default("system")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+  
+  bankFile      UploadedFile @relation("BankFile", fields: [bankFileId], references: [id])
+  accountingFile UploadedFile @relation("AccountingFile", fields: [accountingFileId], references: [id])
+  user          User         @relation(fields: [createdBy], references: [id])
+  matches       Match[]
+  suspenseItems SuspenseItem[]
+  auditLogs     AuditLog[]
+  
+  @@index([status])
+  @@index([createdBy])
+}
+
+model BankTransaction {
+  id                      String   @id @default(cuid())
+  fileId                  String
+  date                    DateTime
+  valueDate              DateTime?
+  amount                  Float
+  currency               String   @default("TND")
+  description            String
+  normalizedDescription String?
+  reference              String?
+  status                 String   @default("unmatched")
+  category               String?
+  aiCategory             String?
+  aiConfidence           Float?
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  
+  file    UploadedFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  matches Match[]      @relation("BankMatch")
+  
+  @@index([fileId])
+  @@index([date])
+  @@index([status])
+  @@index([amount])
+}
+
+model AccountingTransaction {
+  id                      String   @id @default(cuid())
+  fileId                  String
+  date                    DateTime
+  amount                  Float
+  currency               String   @default("TND")
+  description            String
+  normalizedDescription String?
+  accountCode           String?
+  reference              String?
+  pieceNumber           String?
+  status                 String   @default("unmatched")
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  
+  file    UploadedFile @relation(fields: [fileId], references: [id], onDelete: Cascade)
+  matches Match[]      @relation("AccountingMatch")
+  
+  @@index([fileId])
+  @@index([date])
+  @@index([status])
+  @@index([amount])
+}
+
+model Match {
+  id                      String   @id @default(cuid())
+  reconciliationId        String
+  bankTransactionId       String
+  accountingTransactionId String?
+  
+  reconNumber            String?
+  matchRule              String
+  matchScore             Float    @default(0.0)
+  aiConfidence           Float?
+  
+  status                 String   @default("matched")
+  validatedBy            String?
+  validatedAt           DateTime?
+  validationComment     String?
+  
+  isGroupMatch          Boolean  @default(false)
+  groupId               String?
+  
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+  
+  reconciliation        Reconciliation @relation(fields: [reconciliationId], references: [id], onDelete: Cascade)
+  bankTransaction      BankTransaction @relation("BankMatch", fields: [bankTransactionId], references: [id])
+  accountingTransaction AccountingTransaction? @relation("AccountingMatch", fields: [accountingTransactionId], references: [id])
+  
+  @@index([reconciliationId])
+  @@index([status])
+}
+
+model SuspenseItem {
+  id                String   @id @default(cuid())
+  reconciliationId  String
+  transactionId     String
+  transactionType   String
+  
+  reason            String
+  suggestedCategory String?
+  suggestedAccount  String?
+  aiConfidence      Float?
+  
+  status            String   @default("pending")
+  resolvedBy        String?
+  resolvedAt       DateTime?
+  resolutionComment String?
+  
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  
+  reconciliation Reconciliation @relation(fields: [reconciliationId], references: [id], onDelete: Cascade)
+  
+  @@index([reconciliationId])
+  @@index([status])
+}
+
+model AuditLog {
+  id            String   @id @default(cuid())
+  
+  eventType     String
+  entityType    String?
+  entityId      String
+  
+  userId        String   @default("system")
+  reconciliationId String?
+  ipAddress     String?
+  userAgent     String?
+  
+  action        String
+  oldValues     Json?
+  newValues     Json?
+  eventMetadata Json?
+  
+  success       Boolean  @default(true)
+  errorMessage  String?
+  
+  executionTimeMs Int?
+  fallbackUsed    Boolean  @default(false)
+  retryCount      Int      @default(0)
+  
+  user          User?    @relation(fields: [userId], references: [id])
+  reconciliation Reconciliation? @relation(fields: [reconciliationId], references: [id])
+  
+  createdAt     DateTime @default(now())
+  
+  @@index([userId])
+  @@index([reconciliationId])
+  @@index([eventType])
+}
+
+model AICallLog {
+  id              String   @id @default(cuid())
+  
+  functionName    String
+  modelName       String   @default("gemini-2.0-flash-exp")
+  
+  inputData       Json
+  outputData      Json?
+  
+  responseTimeMs  Int?
+  tokensUsed      Int?
+  
+  reconciliationId String?
+  transactionId    String?
+  
+  success         Boolean  @default(true)
+  errorMessage    String?
+  confidenceScore Float?
+  
+  isHallucination Boolean  @default(false)
+  validationStatus String?
+  validatedByUser Boolean  @default(false)
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([reconciliationId])
+  @@index([functionName])
+  @@index([success])
+}
+
+// 🧠 LEARNING ENGINE: Backpropagation-inspired learning system
+model LearningPattern {
+  id              String   @id @default(cuid())
+  
+  matchId         String
+  isCorrect       Boolean
+  layerUsed       String
+  
+  features        String   // JSON: { amountDiff, dateDiff, descriptionSimilarity, hasReference, transactionType }
+  layerWeights    String   // JSON: { backend, gemini, claude, regex }
+  featureWeights  String   // JSON: { amount, date, description, reference, transactionType }
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([matchId])
+  @@index([isCorrect])
+  @@index([createdAt])
+}
+
+model SystemConfig {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  value     String   // JSON storage
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  @@index([key])
+}

@@ -110,59 +110,33 @@ class IntelligentParser:
                         'layers_used': ['pattern']
                     }
         
-        # LAYER 1: Try Gemini AI extraction
+        # LAYER 1: Try DeepSeek AI extraction (ALL LAYERS MODE)
         if self.ai_enhancer and hasattr(self.ai_enhancer, 'extract_transactions'):
             try:
-                print(f"[DEBUG] Attempting Layer 1: Gemini AI extraction")
-                print(f"[DEBUG] Gemini available: {self.ai_enhancer.gemini_model is not None}")
+                print(f"[DEBUG] Attempting ALL 3 LAYERS: DeepSeek + Claude + Regex")
+                print(f"[DEBUG] DeepSeek available: {self.ai_enhancer.deepseek_client is not None}")
                 print(f"[DEBUG] Claude available: {self.ai_enhancer.claude_client is not None}")
-                result = self.ai_enhancer.extract_transactions(text, file_type, use_gemini_only=True)
+                # Call with NO flags to run ALL layers
+                result = self.ai_enhancer.extract_transactions(text, file_type)
                 if result and len(result) > 0:
-                    print(f"[DEBUG] Layer 1 (Gemini) successful: {len(result)} items")
+                    # CRITICAL: Deduplicate transactions
+                    result = self._deduplicate_transactions(result, file_type)
+                    print(f"[DEBUG] ALL LAYERS successful: {len(result)} items (after deduplication)")
                     return {
                         'transactions' if file_type == 'bank' else 'entries': result,
                         'confidence': 0.95,
-                        'source': 'ai_gemini',
+                        'source': 'ai_all_layers',
                         'count': len(result),
-                        'layers_used': ['gemini']
+                        'layers_used': ['deepseek', 'claude', 'regex']
                     }
                 else:
-                    print(f"[DEBUG] Layer 1 (Gemini) returned empty result")
+                    print(f"[DEBUG] ALL LAYERS returned empty result")
             except Exception as e:
-                print(f"[DEBUG] Layer 1 (Gemini) failed: {e}")
+                print(f"[DEBUG] ALL LAYERS failed: {e}")
                 import traceback
                 traceback.print_exc()
         
-        # LAYER 2: Try Claude AI fallback
-        if self.ai_enhancer and hasattr(self.ai_enhancer, 'extract_transactions'):
-            try:
-                print(f"[DEBUG] Attempting Layer 2: Claude AI fallback")
-                result = self.ai_enhancer.extract_transactions(text, file_type, use_claude_only=True)
-                if result and len(result) > 0:
-                    print(f"[DEBUG] Layer 2 (Claude) successful: {len(result)} items")
-                    
-                    # LAYER 4: Cross-validate with regex
-                    print(f"[DEBUG] Layer 4: Cross-validating AI with regex logic...")
-                    if file_type == 'bank':
-                        regex_result = self._extract_bank_transactions(text)
-                    else:
-                        regex_result = self._extract_accounting_entries(text)
-                    
-                    print(f"[DEBUG] Layer 4: Regex extracted {len(regex_result)} items")
-                    merged = self._cross_validate_and_merge(result, regex_result, file_type)
-                    print(f"[DEBUG] Layer 4: Final merged result: {len(merged)} items")
-                    
-                    return {
-                        'transactions' if file_type == 'bank' else 'entries': merged,
-                        'confidence': 0.92,
-                        'source': 'ai_claude_validated',
-                        'count': len(merged),
-                        'layers_used': ['claude', 'regex_validation']
-                    }
-            except Exception as e:
-                print(f"[DEBUG] Layer 2 (Claude) failed: {e}")
-        
-        # LAYER 3: Fallback to rule-based extraction
+        # LAYER 3: Fallback to rule-based extraction (if AI failed completely)
         if file_type == 'bank':
             result = self._extract_bank_transactions(text)
         else:
@@ -332,6 +306,9 @@ class IntelligentParser:
             print(f"[DEBUG] Saved: {current_tx['date']} | {current_tx['description']} | {current_tx['amount']}")
         
         print(f"[DEBUG] Total bank transactions: {len(transactions)}")
+        # Deduplicate before returning
+        transactions = self._deduplicate_transactions(transactions, 'bank')
+        print(f"[DEBUG] After deduplication: {len(transactions)} transactions")
         return transactions
     
     def _extract_accounting_entries(self, text: str) -> List[Dict]:
@@ -451,6 +428,9 @@ class IntelligentParser:
         
         print(f"[DEBUG] === ACCOUNTING EXTRACTION END ===")
         print(f"[DEBUG] Total entries extracted: {len(entries)}")
+        # Deduplicate before returning
+        entries = self._deduplicate_transactions(entries, 'accounting')
+        print(f"[DEBUG] After deduplication: {len(entries)} entries")
         return entries
     
     def _parse_date(self, date_str: str) -> Optional[str]:
@@ -558,6 +538,36 @@ class IntelligentParser:
                 pickle.dump(self.patterns_db, f)
         except:
             pass
+    
+    def _deduplicate_transactions(self, transactions: List[Dict], file_type: str) -> List[Dict]:
+        """Remove duplicate transactions based on date, amount, and description"""
+        if not transactions:
+            return []
+        
+        print(f"[DEBUG] Deduplicating {len(transactions)} transactions...")
+        
+        seen = set()
+        unique = []
+        
+        for tx in transactions:
+            # Create unique key: date + amount + first 30 chars of description
+            date_str = tx.get('date', '')
+            amount = tx.get('amount', 0)
+            desc = tx.get('description', '')[:30].upper().strip()
+            
+            # Normalize amount to 2 decimals for comparison
+            amount_normalized = round(float(amount), 2)
+            
+            key = f"{date_str}|{amount_normalized}|{desc}"
+            
+            if key not in seen:
+                seen.add(key)
+                unique.append(tx)
+            else:
+                print(f"[DEBUG] Duplicate removed: {date_str} | {desc} | {amount}")
+        
+        print(f"[DEBUG] Removed {len(transactions) - len(unique)} duplicates")
+        return unique
     
     def get_stats(self) -> Dict:
         """Get parser statistics"""

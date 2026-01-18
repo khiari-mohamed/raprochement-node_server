@@ -66,18 +66,60 @@ export class ReconciliationController {
     @Request() req,
   ): Promise<RegularizationResponseDto> {
     const userId = req.user?.userId || 'anonymous';
-    const entries = await this.regularizationService.generateEntriesForReconciliation(
+    const result = await this.regularizationService.generateEntriesForReconciliation(
       reconciliationId,
       userId,
     );
 
-    const exportFormat = await this.regularizationService.exportToAccountingFormat(entries);
+    const exportFormat = await this.regularizationService.exportToAccountingFormat(result.entries);
 
     return {
       reconciliationId,
-      entries,
+      entries: result.entries,
+      validation: result.validation,
       exportFormat,
       generatedAt: new Date().toISOString(),
+    };
+  }
+
+  @Get(':id/regularization/export')
+  @ApiOperation({ summary: 'Export regularization entries to CSV' })
+  async exportRegularization(
+    @Param('id') reconciliationId: string,
+    @Request() req,
+  ) {
+    const userId = req.user?.userId || 'anonymous';
+    const result = await this.regularizationService.generateEntriesForReconciliation(
+      reconciliationId,
+      userId,
+    );
+    const exportData = await this.regularizationService.exportToAccountingFormat(result.entries);
+    
+    const now = new Date();
+    const fileDate = now.toISOString().split('T')[0].replace(/-/g, '');
+    const filename = `Ecritures_Regularisation_${fileDate}.csv`;
+    
+    // Convert to CSV
+    const headers = ['Journal', 'N° Écriture', 'Date', 'Compte', 'Libellé Compte', 'Description', 'Débit', 'Crédit', 'Devise', 'N° Pièce'];
+    const rows = exportData.map(row => [
+      row.journal_code,
+      row.entry_number,
+      row.entry_date,
+      row.account_code,
+      row.account_name,
+      row.description,
+      row.debit.toFixed(3),
+      row.credit.toFixed(3),
+      row.currency,
+      row.piece_number,
+    ]);
+    
+    const csv = [headers, ...rows].map(row => row.join(';')).join('\n');
+    
+    return {
+      success: true,
+      filename,
+      csv,
     };
   }
 
@@ -107,6 +149,15 @@ export class ReconciliationController {
   ) {
     const userId = req.user?.userId || 'anonymous';
     return this.reconciliationService.generateReport(reconciliationId, userId);
+  }
+
+  @Get(':id/diagnostic')
+  @ApiOperation({ summary: 'Get diagnostic analysis for reconciliation' })
+  @ApiResponse({ status: 200, description: 'Diagnostic analysis' })
+  async getDiagnostic(
+    @Param('id') reconciliationId: string,
+  ) {
+    return this.reconciliationService.getDiagnostic(reconciliationId);
   }
 
   @Get()

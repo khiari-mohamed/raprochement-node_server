@@ -13,7 +13,12 @@ async function bootstrap() {
   // Sentry initialization happens in app-config.module.ts
   
   app.enableCors({
-    origin: ['http://localhost:5173', 'http://localhost:3000', process.env.FRONTEND_URL || ''].filter(Boolean),
+    origin: [
+      'http://localhost:5173', 
+      'http://localhost:3000', 
+      process.env.FRONTEND_URL,
+      process.env.PRODUCTION_URL
+    ].filter(Boolean),
     credentials: true,
   });
   
@@ -50,7 +55,7 @@ async function bootstrap() {
   SwaggerModule.setup('api/docs', app, document);
   
   const port = process.env.PORT || 5000;
-  await app.listen(port);
+  await app.listen(port, '0.0.0.0');
   
   console.log('');
   console.log('╔════════════════════════════════════════════════════════╗');

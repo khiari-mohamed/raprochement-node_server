@@ -21,7 +21,7 @@ export interface ComparisonResult {
 export class AiClientService {
   private readonly logger = new Logger(AiClientService.name);
   private readonly aiServiceUrl = process.env.AI_SERVICE_URL || 'http://localhost:8001';
-  private readonly requestTimeout = 300000; // 300 seconds (5 minutes) for large PDF files with many transactions
+  private readonly requestTimeout = 600000; // 600 seconds (10 minutes) for large reconciliations with AI categorization
   
   private aiMetrics = {
     totalCalls: 0,

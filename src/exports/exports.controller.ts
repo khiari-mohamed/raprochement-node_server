@@ -21,11 +21,11 @@ import * as path from 'path';
 @ApiTags('exports')
 @ApiBearerAuth()
 @Controller('exports')
-@UseGuards(JwtAuthGuard)
 export class ExportsController {
   constructor(private exportService: ExportService) {}
 
   @Post('reconciliation/:id')
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.CREATED)
   @ApiOperation({ summary: 'Export reconciliation report' })
   @ApiResponse({ status: 201, description: 'Export created successfully' })
@@ -62,6 +62,7 @@ export class ExportsController {
   }
 
   @Get('list')
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'List available exports' })
   @ApiQuery({ name: 'days', required: false, description: 'Number of days to look back' })
   async listExports(@Query('days') days: string = '7') {
@@ -83,7 +84,7 @@ export class ExportsController {
           name: file,
           size: stats.size,
           created: stats.mtime,
-          url: `/api/exports/download/${file}`,
+          url: `/exports/download/${file}`,
         };
       })
       .filter(file => file.created >= cutoffDate)
@@ -93,6 +94,7 @@ export class ExportsController {
   }
 
   @Post('cleanup')
+  @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Clean up old export files' })
   @ApiQuery({ name: 'days', required: false, description: 'Delete files older than X days' })
@@ -106,6 +108,7 @@ export class ExportsController {
   }
 
   @Get('formats')
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Get supported export formats' })
   getSupportedFormats() {
     return {
@@ -136,6 +139,7 @@ export class ExportsController {
   }
 
   @Get('templates/:format')
+  @UseGuards(JwtAuthGuard)
   @ApiOperation({ summary: 'Get export template for format' })
   async getExportTemplate(@Param('format') format: string) {
     const templates = {

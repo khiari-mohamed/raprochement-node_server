@@ -113,10 +113,16 @@ export class StatisticalValidationService {
       flags.push(`LARGE_AMOUNT: ${(Math.abs(bankTx.amount) / avgAmount).toFixed(1)}x average`);
     }
 
-    // Sign consistency check
+    // Sign consistency check (with transfer exception)
     if ((bankTx.amount > 0 && accTx.amount < 0) || (bankTx.amount < 0 && accTx.amount > 0)) {
-      anomalyScore += 0.4;
-      flags.push('SIGN_MISMATCH: Bank and accounting have opposite signs');
+      // Check if this is a known transfer type
+      if (match.rule === 'transfer_opposite_sign') {
+        flags.push('transfer_opposite_sign');
+        // Don't add anomaly score for expected opposite signs
+      } else {
+        anomalyScore += 0.4;
+        flags.push('SIGN_MISMATCH: Bank and accounting have opposite signs');
+      }
     }
 
     // Label entropy (description complexity)
@@ -216,8 +222,11 @@ export class StatisticalValidationService {
     flags: string[]
   ): ValidationStatus {
     
-    // HARD GATES (blocking conditions)
-    if (flags.some(f => f.includes('SIGN_MISMATCH'))) {
+    // WHITELIST: Allow opposite sign transfers (LANDOR, VIREMENT)
+    const hasSignMismatch = flags.some(f => f.includes('SIGN_MISMATCH'));
+    const isTransfer = flags.some(f => f.includes('transfer_opposite_sign'));
+    
+    if (hasSignMismatch && !isTransfer) {
       return ValidationStatus.BLOCKED;
     }
 

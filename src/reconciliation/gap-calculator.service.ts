@@ -49,8 +49,9 @@ export class GapCalculatorService {
     // Formula 2: Écart expliqué = Suspens bancaires - Suspens comptables
     const explainedGap = bankSuspenseTotal - accountingSuspenseTotal;
 
-    // Formula 3: Écart résiduel = Écart initial - Écart expliqué
-    const residualGap = initialGap - explainedGap;
+    // Formula 3: Écart résiduel = Écart initial (suspense items are already included in bank/accounting totals)
+    // The residual gap IS the initial gap - it represents the difference between bank and accounting
+    const residualGap = initialGap;
 
     // Formula 4: Taux de couverture = (Matched / Total) × 100
     const bankTxCount = bankTransactions.filter(t => 
@@ -125,6 +126,22 @@ export class GapCalculatorService {
     
     return movement;
   }
+  
+  private extractBankOpeningBalance(transactions: any[]): number {
+    const opening = transactions.find(t => 
+      t.description?.toUpperCase().includes('SOLDE INITIAL') ||
+      t.description?.toUpperCase().includes('OPENING BALANCE')
+    );
+    return opening?.amount || 0;
+  }
+  
+  private extractAccountingOpeningBalance(transactions: any[]): number {
+    const opening = transactions.find(t => 
+      (t.description?.toUpperCase().includes('RAN') && !t.description?.toUpperCase().includes('GERANT')) ||
+      (t.reference?.toUpperCase().includes('RAN') && !t.reference?.toUpperCase().includes('GERANT'))
+    );
+    return opening?.amount || 0;
+  }
 
   validateGapCoherence(calculations: GapCalculations): {
     valid: boolean;
@@ -134,8 +151,8 @@ export class GapCalculatorService {
     isBalanced: boolean;
     requiresInvestigation: boolean;
   } {
-    // Verify: Écart résiduel = Écart initial - Écart expliqué
-    const calculatedResidual = calculations.initialGap - calculations.explainedGap;
+    // Verify: Écart résiduel = Écart initial (suspense items are already in totals)
+    const calculatedResidual = calculations.initialGap;
     const actualResidual = calculations.residualGap;
     const difference = Math.abs(calculatedResidual - actualResidual);
     

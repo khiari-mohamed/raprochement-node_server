@@ -7,12 +7,12 @@ export class MultiEngineMatcherService {
 
   constructor(private aiClient: AiClientService) {}
 
-  async matchWithGemini(
+  async matchWithDeepSeek(
     bankDesc: string,
     candidateDescs: string[],
     context: { amount: number; date: Date }
   ): Promise<{ matchIndex: number; confidence: number } | null> {
-    // Delegate to Python microservice (which has 4-layer: Backend → Gemini → Claude → Regex)
+    // Delegate to Python microservice (which has 4-layer: Backend → DeepSeek → Claude → Regex)
     const result = await this.aiClient.matchTransactions(bankDesc, candidateDescs, context);
     return result ? { matchIndex: result.matchIndex, confidence: result.confidence } : null;
   }

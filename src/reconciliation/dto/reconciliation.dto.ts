@@ -240,6 +240,9 @@ export class RegularizationResponseDto {
   @IsArray()
   entries: RegularizationJournalDto[];
 
+  @ApiProperty({ type: Object })
+  validation: any;
+
   @ApiProperty({ type: [Object] })
   exportFormat: any[];
 

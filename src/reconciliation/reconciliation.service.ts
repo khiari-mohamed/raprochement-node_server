@@ -75,9 +75,11 @@ export class ReconciliationService {
     );
 
     // Calculate AI-assisted matches count
-    const aiAssistedCount = result.matches.filter(m => m.rule === 'ai_assisted').length;
+    const aiAssistedCount = result.matches.filter(m => 
+      m.rule === 'ai_assisted' || m.rule === 'historical_pattern'
+    ).length;
 
-    // Update job
+    // Update job with all gap calculations
     await this.prisma.reconciliation.update({
       where: { id: job.id },
       data: {
@@ -86,6 +88,14 @@ export class ReconciliationService {
         suspenseCount: result.suspenseItems.length,
         coverageRatio: gapCalculations.coverageRatio,
         aiAssistedMatches: aiAssistedCount,
+        bankTotal: gapCalculations.bankTotal,
+        accountingTotal: gapCalculations.accountingTotal,
+        initialGap: gapCalculations.initialGap,
+        residualGap: gapCalculations.residualGap,
+        explainedGap: gapCalculations.explainedGap,
+        bankSuspenseTotal: gapCalculations.bankSuspenseTotal,
+        accountingSuspenseTotal: gapCalculations.accountingSuspenseTotal,
+        coveragePercentage: gapCalculations.coveragePercentage,
       },
     });
 
@@ -101,6 +111,24 @@ export class ReconciliationService {
         },
       });
     }
+
+    // Save suspense items
+    console.log(`[SAVE] Saving ${result.suspenseItems.length} suspense items to database...`);
+    for (const suspenseItem of result.suspenseItems) {
+      await this.prisma.suspenseItem.create({
+        data: {
+          reconciliationId: job.id,
+          transactionId: suspenseItem.transactionId,
+          transactionType: suspenseItem.transactionType,
+          reason: suspenseItem.reason,
+          suggestedCategory: suspenseItem.suggestedCategory,
+          suggestedAccount: suspenseItem.suggestedAccount,
+          aiConfidence: suspenseItem.aiConfidence,
+          status: 'pending',
+        },
+      });
+    }
+    console.log(`[SAVE] ✓ Saved ${result.suspenseItems.length} suspense items successfully`);
 
     return {
       reconciliationId: job.id,
@@ -223,11 +251,15 @@ export class ReconciliationService {
         id: s.id,
         transactionId: s.transactionId,
         transactionType: s.transactionType,
+        type: s.transactionType,
         reason: s.reason,
         suggestedCategory: s.suggestedCategory,
         suggestedAccount: s.suggestedAccount,
         aiConfidence: s.aiConfidence,
         status: s.status,
+        transaction: s.transactionType === 'bank' 
+          ? bankTransactions.find(t => t.id === s.transactionId)
+          : accountingTransactions.find(t => t.id === s.transactionId),
       })),
       gapCalculations,
       validationResult: validation,
@@ -358,5 +390,34 @@ export class ReconciliationService {
 
   async recordMatchFeedback(matchId: string, isCorrect: boolean, bankTx: any, accountingTx: any, layerUsed: string) {
     return this.matchingService.recordMatchFeedback(matchId, isCorrect, bankTx, accountingTx, layerUsed);
+  }
+
+  async getDiagnostic(reconciliationId: string) {
+    const reconciliation = await this.prisma.reconciliation.findUnique({
+      where: { id: reconciliationId },
+      include: {
+        matches: true,
+      },
+    });
+
+    if (!reconciliation) {
+      throw new Error(`Reconciliation ${reconciliationId} not found`);
+    }
+
+    const [bankTransactions, accountingTransactions] = await Promise.all([
+      this.prisma.bankTransaction.findMany({
+        where: { fileId: reconciliation.bankFileId },
+      }),
+      this.prisma.accountingTransaction.findMany({
+        where: { fileId: reconciliation.accountingFileId },
+      }),
+    ]);
+
+    const result = await this.matchingService.matchTransactions(
+      bankTransactions,
+      accountingTransactions,
+    );
+
+    return result.diagnostic;
   }
 }

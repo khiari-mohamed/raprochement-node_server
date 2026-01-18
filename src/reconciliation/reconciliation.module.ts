@@ -16,12 +16,14 @@ import { LearningEngineService } from './learning-engine.service';
 import { LearningController } from './learning.controller';
 import { HistoricalPatternService } from './historical-pattern.service';
 import { StatisticalValidationService } from './statistical-validation.service';
+import { DiagnosticModule } from '../diagnostic/diagnostic.module';
 
 @Module({
   imports: [
     PrismaModule, 
     RegularizationModule,
     AiClientModule,
+    DiagnosticModule,
     BullModule.registerQueue({ name: 'reconciliation' }),
   ],
   controllers: [ReconciliationController, LearningController],

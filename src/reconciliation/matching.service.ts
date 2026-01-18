@@ -8,6 +8,7 @@ import { AiClientService } from '../ai-client/ai-client.service';
 import { LearningEngineService } from './learning-engine.service';
 import { HistoricalPatternService } from './historical-pattern.service';
 import { StatisticalValidationService, ValidationStatus } from './statistical-validation.service';
+import { DiagnosticService } from '../diagnostic/diagnostic.service';
 
 export interface MatchRule {
   EXACT: 'exact';
@@ -33,6 +34,37 @@ export interface MatchResult {
   matches: any[];
   suspenseItems: any[];
   rulesUsed: string[];
+  diagnostic?: {
+    dataQuality: {
+      bankComplete: boolean;
+      accountingComplete: boolean;
+      missingTransactions: number;
+      duplicates: number;
+      dateGaps: string[];
+    };
+    reconciliationHealth: {
+      expectedMatchRate: number;
+      actualMatchRate: number;
+      coverageRate: number;
+      suspenseCategories: Record<string, number>;
+    };
+    impactAnalysis: {
+      high: { count: number; total: number };
+      medium: { count: number; total: number };
+      low: { count: number; total: number };
+    };
+    temporalPatterns: {
+      dateClusters: Record<string, number>;
+      hasPattern: boolean;
+      patternDescription: string;
+    };
+    recommendations: Array<{
+      text: string;
+      priority: number;
+      category: string;
+    }>;
+    criticalIssues: string[];
+  };
 }
 
 @Injectable()
@@ -60,6 +92,7 @@ export class MatchingService {
     private learningEngine: LearningEngineService,
     private historicalPattern: HistoricalPatternService,
     private statisticalValidation: StatisticalValidationService,
+    private diagnostic: DiagnosticService,
   ) {}
 
   async matchTransactions(
@@ -91,8 +124,14 @@ export class MatchingService {
     });
     
     try {
+      // Deduplicate bank transactions based on diagnostic insights
+      const deduplicatedBank = this.deduplicateBankTransactions(bankTransactions);
+      if (deduplicatedBank.length < bankTransactions.length) {
+        this.logger.log(`🧹 Removed ${bankTransactions.length - deduplicatedBank.length} duplicate bank transactions`);
+      }
+      
       // Normalize data
-      const normalizedBank = this.normalizeTransactions(bankTransactions, 'bank');
+      const normalizedBank = this.normalizeTransactions(deduplicatedBank, 'bank');
       const normalizedAccounting = this.normalizeTransactions(accountingTransactions, 'accounting');
 
       const matches: any[] = [];
@@ -116,6 +155,26 @@ export class MatchingService {
       matches.push(...layer2Matches);
       this.logger.log(`Layer 2 complete: ${layer2Matches.length} matches`);
 
+      // LAYER 2.5: Large Amount + Date Matching (for transfers/deposits)
+      this.logger.log('=== LAYER 2.5: Large Amount Matching ===');
+      remainingBank = normalizedBank.filter(t => !usedBankIds.has(t.id));
+      remainingAccounting = normalizedAccounting.filter(t => !usedAccountingIds.has(t.id));
+      
+      const layer25Matches = this.findLargeAmountMatches(remainingBank, remainingAccounting);
+      this.updateUsedIds(layer25Matches, usedBankIds, usedAccountingIds);
+      matches.push(...layer25Matches);
+      this.logger.log(`Layer 2.5 complete: ${layer25Matches.length} matches`);
+      
+      // LAYER 2.6: Exact Amount + Same Date (for small fees)
+      this.logger.log('=== LAYER 2.6: Exact Amount + Same Date ===');
+      remainingBank = normalizedBank.filter(t => !usedBankIds.has(t.id));
+      remainingAccounting = normalizedAccounting.filter(t => !usedAccountingIds.has(t.id));
+      
+      const layer26Matches = this.findExactAmountSameDateMatches(remainingBank, remainingAccounting);
+      this.updateUsedIds(layer26Matches, usedBankIds, usedAccountingIds);
+      matches.push(...layer26Matches);
+      this.logger.log(`Layer 2.6 complete: ${layer26Matches.length} matches`);
+
       // LAYER 3: Commission/VAT Split Detection
       this.logger.log('=== LAYER 3: Commission/VAT Splits ===');
       remainingBank = normalizedBank.filter(t => !usedBankIds.has(t.id));
@@ -126,7 +185,7 @@ export class MatchingService {
       matches.push(...layer3Matches);
       this.logger.log(`Layer 3 complete: ${layer3Matches.length} matches`);
 
-      // LAYER 4: 4-Engine AI Matching (Backend → Gemini → Claude → Regex)
+      // LAYER 4: 4-Engine AI Matching (Backend → DeepSeek → Claude → Regex)
       this.logger.log('=== LAYER 4: 4-Engine AI Matching ===');
       remainingBank = normalizedBank.filter(t => !usedBankIds.has(t.id));
       remainingAccounting = normalizedAccounting.filter(t => !usedAccountingIds.has(t.id));
@@ -161,16 +220,66 @@ export class MatchingService {
         normalizedAccounting.filter(t => !usedAccountingIds.has(t.id)),
       );
 
+      // CRITICAL FIX: Remove any suspense items that are actually matched
+      const matchedBankIds = new Set(matches.map(m => m.bankTransactionId));
+      const matchedAccIds = new Set(matches.map(m => m.accountingTransactionId));
+      const cleanSuspense = suspenseItems.filter(item => {
+        if (item.transactionType === 'bank') {
+          return !matchedBankIds.has(item.transactionId);
+        } else {
+          return !matchedAccIds.has(item.transactionId);
+        }
+      });
+
+      if (suspenseItems.length !== cleanSuspense.length) {
+        this.logger.log(`🧹 Removed ${suspenseItems.length - cleanSuspense.length} duplicate suspense items`);
+      }
+
       const processingTime = Date.now() - startTime;
       this.logger.log(`Matching completed in ${processingTime}ms`);
       this.logger.log(`Total matches: ${matches.length}`);
       this.logger.log(`Suspense items: ${suspenseItems.length}`);
       this.logger.log(`Match rate: ${((matches.length / (normalizedBank.length + normalizedAccounting.length)) * 100).toFixed(1)}%`);
 
+      // 🔍 DIAGNOSTIC LAYER: Analyze data quality and reconciliation health
+      const diagnosticResult = await this.diagnostic.diagnoseReconciliation(
+        normalizedBank,
+        normalizedAccounting,
+        matches,
+      );
+
+      // Log critical issues
+      if (diagnosticResult.criticalIssues.length > 0) {
+        this.logger.warn('=== CRITICAL ISSUES DETECTED ===');
+        diagnosticResult.criticalIssues.forEach(issue => this.logger.warn(issue));
+      }
+
+      // Log high-priority recommendations
+      if (diagnosticResult.recommendations.length > 0) {
+        this.logger.log('=== RECOMMENDATIONS (by priority) ===');
+        diagnosticResult.recommendations
+          .filter(r => r.priority >= 2)
+          .forEach(rec => this.logger.log(`  [P${rec.priority}] ${rec.text}`));
+      }
+
+      // Log impact summary
+      const { impactAnalysis } = diagnosticResult;
+      if (impactAnalysis.high.count > 0 || impactAnalysis.medium.count > 0) {
+        this.logger.log('=== IMPACT ANALYSIS ===');
+        if (impactAnalysis.high.count > 0) {
+          this.logger.warn(`  🔴 High: ${impactAnalysis.high.count} items (${impactAnalysis.high.total.toFixed(2)} TND)`);
+        }
+        if (impactAnalysis.medium.count > 0) {
+          this.logger.log(`  🟡 Medium: ${impactAnalysis.medium.count} items (${impactAnalysis.medium.total.toFixed(2)} TND)`);
+        }
+        this.logger.log(`  ⚪ Low: ${impactAnalysis.low.count} items (${impactAnalysis.low.total.toFixed(2)} TND)`);
+      }
+
       return {
         matches,
-        suspenseItems,
+        suspenseItems: cleanSuspense,
         rulesUsed: ['exact_reference', 'precision', 'commission_vat_split', 'semantic_fuzzy', 'historical_pattern', 'statistical_validation'],
+        diagnostic: diagnosticResult,
       };
 
     } catch (error) {
@@ -209,7 +318,13 @@ export class MatchingService {
           const amountMatch = Math.abs(bankTx.amount - accTx.amount) < this.rules.amountTolerance;
           const dateDiff = Math.abs(bankTx.date.getTime() - accTx.date.getTime()) / 86400000;
           
-          if (amountMatch && dateDiff <= this.rules.dateToleranceDays) {
+          // Use value date if available for better matching
+          const valueDateDiff = bankTx.valueDate 
+            ? Math.abs(bankTx.valueDate.getTime() - accTx.date.getTime()) / 86400000
+            : dateDiff;
+          const bestDateDiff = Math.min(dateDiff, valueDateDiff);
+          
+          if (amountMatch && bestDateDiff <= this.rules.dateToleranceDays) {
             matches.push(this.createMatch(bankTx, accTx, 0.98, MatchRule.EXACT));
             usedAccountingIds.add(accTx.id);
             this.logger.log(`  ✓ Exact ref match: ${bankRef.type} ${bankRef.value}`);
@@ -238,8 +353,14 @@ export class MatchingService {
         const amountDiff = Math.abs(bankTx.amount - accTx.amount);
         if (amountDiff > this.rules.amountTolerance) continue;
 
+        // Check both transaction date and value date
         const dateDiff = Math.abs(bankTx.date.getTime() - accTx.date.getTime()) / 86400000;
-        if (dateDiff > this.rules.dateToleranceDays) continue;
+        const valueDateDiff = bankTx.valueDate 
+          ? Math.abs(bankTx.valueDate.getTime() - accTx.date.getTime()) / 86400000
+          : dateDiff;
+        const bestDateDiff = Math.min(dateDiff, valueDateDiff);
+        
+        if (bestDateDiff > this.rules.dateToleranceDays) continue;
 
         const similarity = this.calculateSimilarity(bankTx.description, accTx.description);
         const score = this.calculateCompositeScore(bankTx, accTx, similarity);
@@ -294,6 +415,80 @@ export class MatchingService {
       }
     }
 
+    return matches;
+  }
+  
+  // Large amount matching for transfers/deposits
+  private findLargeAmountMatches(bankTransactions: any[], accountingTransactions: any[]): any[] {
+    const matches: any[] = [];
+    const usedAccountingIds = new Set<string>();
+    
+    for (const bankTx of bankTransactions) {
+      if (Math.abs(bankTx.amount) < 10000) continue; // Only large amounts
+      
+      for (const accTx of accountingTransactions) {
+        if (usedAccountingIds.has(accTx.id)) continue;
+        
+        // Check exact amount match
+        const exactMatch = Math.abs(bankTx.amount - accTx.amount) < 0.01;
+        
+        // Check opposite sign match (for transfers: bank debit = accounting credit)
+        const oppositeMatch = Math.abs(Math.abs(bankTx.amount) - Math.abs(accTx.amount)) < 0.01 && 
+                             (bankTx.amount * accTx.amount < 0);
+        
+        if (!exactMatch && !oppositeMatch) continue;
+        
+        const dateDiff = Math.abs(bankTx.date.getTime() - accTx.date.getTime()) / 86400000;
+        if (dateDiff > 3) continue;
+        
+        // For opposite sign, check if it's a transfer (LANDOR, VIREMENT, etc.)
+        if (oppositeMatch) {
+          const bankDesc = bankTx.description?.toUpperCase() || '';
+          const accDesc = accTx.description?.toUpperCase() || '';
+          const isTransfer = (bankDesc.includes('LANDOR') && accDesc.includes('LANDOR')) ||
+                           (bankDesc.includes('VIREMENT') && accDesc.includes('VIREMENT'));
+          
+          if (isTransfer) {
+            matches.push(this.createMatch(bankTx, accTx, 0.90, 'transfer_opposite_sign'));
+            usedAccountingIds.add(accTx.id);
+            this.logger.log(`  ✓ Transfer match (opposite sign): ${bankTx.amount} TND`);
+            break;
+          }
+        } else {
+          matches.push(this.createMatch(bankTx, accTx, 0.85, 'large_amount_date'));
+          usedAccountingIds.add(accTx.id);
+          this.logger.log(`  ✓ Large amount match: ${bankTx.amount} TND`);
+          break;
+        }
+      }
+    }
+    
+    return matches;
+  }
+  
+  // Exact amount + same date matching (for small fees/commissions)
+  private findExactAmountSameDateMatches(bankTransactions: any[], accountingTransactions: any[]): any[] {
+    const matches: any[] = [];
+    const usedAccountingIds = new Set<string>();
+    
+    for (const bankTx of bankTransactions) {
+      for (const accTx of accountingTransactions) {
+        if (usedAccountingIds.has(accTx.id)) continue;
+        
+        // Exact amount match
+        if (Math.abs(bankTx.amount - accTx.amount) > 0.01) continue;
+        
+        // Same date (0 days difference)
+        const dateDiff = Math.abs(bankTx.date.getTime() - accTx.date.getTime()) / 86400000;
+        if (dateDiff > 0) continue;
+        
+        matches.push(this.createMatch(bankTx, accTx, 0.88, 'exact_amount_same_date'));
+        usedAccountingIds.add(accTx.id);
+        this.logger.log(`  ✓ Exact amount + same date: ${bankTx.amount} TND`);
+        break;
+      }
+    }
+    
     return matches;
   }
 
@@ -389,7 +584,7 @@ export class MatchingService {
     return matches;
   }
 
-  // 4-LAYER AI MATCHING SYSTEM (Backend → Gemini → Claude → Regex Cross-Validation)
+  // 4-LAYER AI MATCHING SYSTEM (Backend → DeepSeek → Claude → Regex Cross-Validation)
   private async find4LayerMatch(
     bankTx: any,
     accountingTransactions: any[],
@@ -419,8 +614,8 @@ export class MatchingService {
     // LAYER 1: Backend Logic (Semantic + Levenshtein)
     const layer1Result = this.layer1BackendLogic(bankTx, candidates);
     
-    // LAYER 2: Gemini AI
-    const layer2Result = await this.layer2GeminiAI(bankTx, candidates);
+    // LAYER 2: DeepSeek AI
+    const layer2Result = await this.layer2DeepSeekAI(bankTx, candidates);
     
     // LAYER 3: Claude AI
     const layer3Result = await this.layer3ClaudeAI(bankTx, candidates);
@@ -434,7 +629,7 @@ export class MatchingService {
     // CROSS-VALIDATION: Compare all 5 results and pick the best (Layer 5 added)
     return this.crossValidateResults([
       { result: layer1Result, layer: 'Backend Logic', weight: 0.20 },
-      { result: layer2Result, layer: 'Gemini AI', weight: 0.25 },
+      { result: layer2Result, layer: 'DeepSeek AI', weight: 0.25 },
       { result: layer3Result, layer: 'Claude AI', weight: 0.25 },
       { result: layer4Result, layer: 'Regex Validation', weight: 0.15 },
       { result: layer5Result, layer: 'Historical Pattern', weight: 0.15 },
@@ -449,6 +644,10 @@ export class MatchingService {
     for (const accTx of candidates) {
       let similarity = this.calculateSemanticSimilarity(bankTx.description, accTx.description);
       
+      // Fuzzy keyword matching for descriptions
+      const fuzzyScore = this.fuzzyMatchDescriptions(bankTx.description, accTx.description);
+      similarity = Math.max(similarity, fuzzyScore);
+      
       // EDGE CASE 4: Boost score for partial cheque number matches
       const bankCheque = bankTx.description?.match(/\d{6}/)?.[0];
       const accCheque = accTx.description?.match(/\d{6}/)?.[0];
@@ -457,7 +656,7 @@ export class MatchingService {
       }
       
       // EDGE CASE 5: Boost score for company name matches
-      const companyNames = ['LANDOR', 'CNSS', 'LEASING', 'ATTIJARI', 'OMEGA', 'ARTWAVE', 'SERVIMAX'];
+      const companyNames = ['LANDOR', 'CNSS', 'LEASING', 'ATTIJARI', 'OMEGA', 'ARTWAVE', 'SERVIMAX', 'CAR PRO', 'USP'];
       for (const company of companyNames) {
         if (bankTx.description?.toUpperCase().includes(company) && 
             accTx.description?.toUpperCase().includes(company)) {
@@ -466,7 +665,26 @@ export class MatchingService {
         }
       }
       
-      const score = this.calculateCompositeScore(bankTx, accTx, similarity);
+      // Keyword-based matching rules
+      const keywordMatch = this.matchByKeywords(bankTx.description, accTx.description);
+      if (keywordMatch.matched) {
+        similarity = Math.max(similarity, keywordMatch.confidence);
+      }
+      
+      // Use value date if available for better date matching
+      const dateDiff = Math.abs(bankTx.date.getTime() - accTx.date.getTime()) / 86400000;
+      const valueDateDiff = bankTx.valueDate 
+        ? Math.abs(bankTx.valueDate.getTime() - accTx.date.getTime()) / 86400000
+        : dateDiff;
+      const bestDateDiff = Math.min(dateDiff, valueDateDiff);
+      
+      // Adjust composite score to use best date
+      const amountDiff = Math.abs(bankTx.amount - accTx.amount);
+      const amountScore = Math.max(0, 1 - (amountDiff / Math.max(Math.abs(bankTx.amount), 1)) * 10) * 0.45;
+      const dateScore = Math.max(0, 1 - bestDateDiff / 7) * 0.25;
+      const labelScore = similarity * 0.20;
+      const referenceScore = this.calculateReferenceScore(bankTx, accTx) * 0.10;
+      const score = amountScore + dateScore + labelScore + referenceScore;
 
       if (score > bestScore && score >= 0.55) {
         bestScore = score;
@@ -477,10 +695,10 @@ export class MatchingService {
     return bestMatch ? { transaction: bestMatch, score: bestScore } : null;
   }
 
-  // LAYER 2: Gemini AI Matching
-  private async layer2GeminiAI(bankTx: any, candidates: any[]): Promise<{ transaction: any; score: number } | null> {
+  // LAYER 2: DeepSeek AI Matching
+  private async layer2DeepSeekAI(bankTx: any, candidates: any[]): Promise<{ transaction: any; score: number } | null> {
     try {
-      const result = await this.multiEngineMatcher.matchWithGemini(
+      const result = await this.multiEngineMatcher.matchWithDeepSeek(
         bankTx.description,
         candidates.map(c => c.description),
         { amount: bankTx.amount, date: bankTx.date }
@@ -493,7 +711,7 @@ export class MatchingService {
         };
       }
     } catch (error) {
-      this.logger.warn(`Gemini AI failed: ${error.message}`);
+      this.logger.warn(`DeepSeek AI failed: ${error.message}`);
     }
     return null;
   }
@@ -596,6 +814,44 @@ export class MatchingService {
     if (desc.includes('CNSS')) return 'CNSS';
     
     return null;
+  }
+  
+  // Fuzzy description matching
+  private fuzzyMatchDescriptions(bankDesc: string, accDesc: string): number {
+    if (!bankDesc || !accDesc) return 0;
+    
+    const bankWords = bankDesc.toLowerCase().split(/[\s,]+/).filter(w => w.length > 3);
+    const accWords = accDesc.toLowerCase().split(/[\s,]+/).filter(w => w.length > 3);
+    
+    const commonWords = bankWords.filter(word => accWords.includes(word));
+    return commonWords.length / Math.max(bankWords.length, accWords.length, 1);
+  }
+  
+  // Keyword-based matching rules
+  private matchByKeywords(bankDesc: string, accDesc: string): { matched: boolean; confidence: number } {
+    if (!bankDesc || !accDesc) return { matched: false, confidence: 0 };
+    
+    const rules = [
+      { bank: ['cnss', 'echeance'], acc: ['cnss'], confidence: 0.95 },
+      { bank: ['virement', 'vir'], acc: ['virement', 'vir'], confidence: 0.90 },
+      { bank: ['landor'], acc: ['landor'], confidence: 0.95 },
+      { bank: ['salaire'], acc: ['salaire'], confidence: 0.95 },
+      { bank: ['leasing'], acc: ['leasing'], confidence: 0.95 },
+    ];
+    
+    const bankLower = bankDesc.toLowerCase();
+    const accLower = accDesc.toLowerCase();
+    
+    for (const rule of rules) {
+      const bankMatch = rule.bank.some(kw => bankLower.includes(kw));
+      const accMatch = rule.acc.some(kw => accLower.includes(kw));
+      
+      if (bankMatch && accMatch) {
+        return { matched: true, confidence: rule.confidence };
+      }
+    }
+    
+    return { matched: false, confidence: 0 };
   }
 
   // CROSS-VALIDATION: Compare all 4 layers and pick the best result (with learning)
@@ -750,14 +1006,11 @@ export class MatchingService {
   private async createSuspenseItems(unmatchedBank: any[], unmatchedAccounting: any[]): Promise<any[]> {
     const suspenseItems: any[] = [];
 
-    // Bank suspense items with AI categorization
+    // Bank suspense items - skip AI categorization for performance (can be done async later)
     for (const tx of unmatchedBank) {
       if (tx.description?.toUpperCase().includes('SOLDE')) {
         continue;
       }
-
-      // Get AI category and confidence
-      const aiCategory = await this.aiClient.categorizeTransaction(tx.description);
 
       suspenseItems.push({
         transactionId: tx.id,
@@ -765,28 +1018,49 @@ export class MatchingService {
         transactionType: 'bank',
         reason: 'No matching accounting entry found',
         amount: tx.amount,
-        suggestedCategory: aiCategory?.category || null,
-        aiConfidence: aiCategory?.confidence || 0,
+        suggestedCategory: null, // Skip AI for performance
+        aiConfidence: 0,
       });
     }
 
-    // Accounting suspense items with AI categorization
+    // Accounting suspense items - skip AI categorization for performance
     for (const tx of unmatchedAccounting) {
-      // Get AI category and confidence
-      const aiCategory = await this.aiClient.categorizeTransaction(tx.description);
-
       suspenseItems.push({
         transactionId: tx.id,
         transaction: tx,
         transactionType: 'accounting',
         reason: 'No matching bank entry found',
         amount: tx.amount,
-        suggestedCategory: aiCategory?.category || null,
-        aiConfidence: aiCategory?.confidence || 0,
+        suggestedCategory: null, // Skip AI for performance
+        aiConfidence: 0,
       });
     }
 
+    // Optional: Batch AI categorization in background (async, non-blocking)
+    this.categorizeSuspenseItemsAsync(suspenseItems).catch(err => 
+      this.logger.warn(`Background AI categorization failed: ${err.message}`)
+    );
+
     return suspenseItems;
+  }
+
+  // Background AI categorization (non-blocking)
+  private async categorizeSuspenseItemsAsync(suspenseItems: any[]): Promise<void> {
+    const batchSize = 10;
+    for (let i = 0; i < suspenseItems.length; i += batchSize) {
+      const batch = suspenseItems.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (item) => {
+          try {
+            const aiCategory = await this.aiClient.categorizeTransaction(item.transaction.description);
+            item.suggestedCategory = aiCategory?.category || null;
+            item.aiConfidence = aiCategory?.confidence || 0;
+          } catch (error) {
+            // Silently fail for individual items
+          }
+        })
+      );
+    }
   }
 
   private createMatch(bankTx: any, accountingTx: any, score: number, rule: string): any {
@@ -956,11 +1230,38 @@ export class MatchingService {
     return Math.random().toString(36).substr(2, 9);
   }
   
+  private deduplicateBankTransactions(transactions: any[]): any[] {
+    const seen = new Map<string, any>();
+    const deduplicated: any[] = [];
+    
+    for (const tx of transactions) {
+      // Create fingerprint: date + amount (rounded to 2 decimals)
+      const dateStr = new Date(tx.date).toISOString().split('T')[0];
+      const amountRounded = Math.abs(Math.round(tx.amount * 100) / 100);
+      const fingerprint = `${dateStr}_${amountRounded}`;
+      
+      if (!seen.has(fingerprint)) {
+        seen.set(fingerprint, tx);
+        deduplicated.push(tx);
+      } else {
+        // Keep the one with longer description
+        const existing = seen.get(fingerprint);
+        if (tx.description && tx.description.length > existing.description.length) {
+          const index = deduplicated.indexOf(existing);
+          deduplicated[index] = tx;
+          seen.set(fingerprint, tx);
+        }
+      }
+    }
+    
+    return deduplicated;
+  }
+  
   // 🧠 LEARNING: Map layer name to learned weight
   private mapLayerWeight(layerName: string, weights: any): number {
     const lower = layerName.toLowerCase();
     if (lower.includes('backend')) return weights.backend;
-    if (lower.includes('gemini')) return weights.gemini;
+    if (lower.includes('deepseek')) return weights.deepseek || weights.gemini || 0.25;
     if (lower.includes('claude')) return weights.claude;
     if (lower.includes('regex')) return weights.regex;
     if (lower.includes('historical')) return weights.historical || 0.15;

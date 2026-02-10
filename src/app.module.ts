@@ -13,6 +13,7 @@ import { HealthModule } from './health/health.module';
 import { JobsModule } from './jobs/jobs.module';
 import { EnvValidationService } from './config/env-validation.service';
 import { AppConfigModule } from './common/app-config.module';
+import { LlmModule } from './llm/llm.module'; // 🆕 ADD THIS
 
 @Module({
   imports: [
@@ -39,6 +40,7 @@ import { AppConfigModule } from './common/app-config.module';
     AiClientModule,
     ExportsModule,
     RegularizationModule,
+    LlmModule, // 🆕 ADD THIS
   ],
   providers: [EnvValidationService],
 })

@@ -41,10 +41,9 @@ export class RateLimiterGuard implements CanActivate {
 
   // Endpoint-specific configurations
   private endpointConfigs: Map<string, RateLimitConfig> = new Map([
-    // Stricter limits for upload endpoints
-    ['/uploads', { windowMs: 60 * 60 * 1000, maxRequests: 10 }],
-    ['/uploads/bank', { windowMs: 60 * 60 * 1000, maxRequests: 10 }],
-    ['/uploads/accounting', { windowMs: 60 * 60 * 1000, maxRequests: 10 }],
+    // Stricter limits for upload endpoints (POST only)
+    ['/upload/bank', { windowMs: 60 * 60 * 1000, maxRequests: 10 }],
+    ['/upload/accounting', { windowMs: 60 * 60 * 1000, maxRequests: 10 }],
     
     // Stricter limits for reconciliation
     ['/reconciliation/start', { windowMs: 60 * 1000, maxRequests: 5 }],
@@ -54,9 +53,20 @@ export class RateLimiterGuard implements CanActivate {
     ['/auth/register', { windowMs: 60 * 60 * 1000, maxRequests: 3 }],
   ]);
 
+  // Exempt endpoints from rate limiting (status checks, health checks, etc.)
+  private exemptPaths = [
+    '/upload/file/',  // File status polling
+    '/health',        // Health checks
+  ];
+
   canActivate(context: ExecutionContext): boolean {
     const request = context.switchToHttp().getRequest<Request>();
     const response = context.switchToHttp().getResponse<Response>();
+
+    // Check if path is exempt from rate limiting
+    if (this.isExempt(request.path)) {
+      return true;
+    }
 
     // Get configuration for this endpoint
     const config = this.getConfig(request);
@@ -84,6 +94,13 @@ export class RateLimiterGuard implements CanActivate {
     }
 
     return true;
+  }
+
+  /**
+   * Checks if path is exempt from rate limiting
+   */
+  private isExempt(path: string): boolean {
+    return this.exemptPaths.some(exemptPath => path.includes(exemptPath));
   }
 
   /**

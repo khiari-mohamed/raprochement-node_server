@@ -171,6 +171,44 @@ export class UploadController {
     };
   }
 
+  @Get('files')
+  @ApiOperation({ summary: 'Get all uploaded files for current user' })
+  @ApiResponse({ status: 200, description: 'List of uploaded files' })
+  async getUploadedFiles(@Request() req) {
+    const files = await this.prisma.uploadedFile.findMany({
+      where: { uploadedBy: req.user.userId },
+      orderBy: { uploadedAt: 'desc' },
+      take: 50,
+    });
+
+    const filesWithCounts = await Promise.all(
+      files.map(async (file) => {
+        let transactionCount = 0;
+        if (file.fileType === 'bank') {
+          transactionCount = await this.prisma.bankTransaction.count({
+            where: { fileId: file.id },
+          });
+        } else if (file.fileType === 'accounting') {
+          transactionCount = await this.prisma.accountingTransaction.count({
+            where: { fileId: file.id },
+          });
+        }
+
+        return {
+          id: file.id,
+          originalName: file.originalName,
+          fileType: file.fileType,
+          size: file.size,
+          transactionCount,
+          uploadedAt: file.uploadedAt,
+          status: file.status,
+        };
+      })
+    );
+
+    return filesWithCounts;
+  }
+
   @Get('file/:id')
   @ApiOperation({ summary: 'Get file info including transaction count' })
   @ApiResponse({ status: 200, description: 'File information' })

@@ -21,7 +21,7 @@ export interface ComparisonResult {
 export class AiClientService {
   private readonly logger = new Logger(AiClientService.name);
   private readonly aiServiceUrl = process.env.AI_SERVICE_URL || 'http://localhost:8001';
-  private readonly requestTimeout = 600000; // 600 seconds (10 minutes) for large reconciliations with AI categorization
+  private readonly requestTimeout = 1800000; // 1800 seconds (30 minutes) for large reconciliations with AI categorization
   
   private aiMetrics = {
     totalCalls: 0,
@@ -140,44 +140,13 @@ export class AiClientService {
   }
 
   /**
-   * Categorize a transaction using AI
-   * Follows ARCHITECTURE.md: AI assists with categorization (not decision-making)
+   * Categorize a transaction using OpenAI LLM (DISABLED - old microservice)
+   * Now handled by OpenAI in matching.service.ts
    */
   async categorizeTransaction(description: string): Promise<any> {
-    this.aiMetrics.totalCalls++;
-    const startTime = Date.now();
-
-    try {
-      const response = await firstValueFrom(
-        this.httpService
-          .post(`${this.aiServiceUrl}/ai/categorize`, {
-            description,
-          })
-          .pipe(
-            timeout(this.requestTimeout),
-            catchError((error) => {
-              this.logger.warn(`Categorization failed: ${error.message}`);
-              return of(null);
-            }),
-          ),
-      );
-
-      if (!response || !response.data) {
-        return { category: 'OTHER', confidence: 0 };
-      }
-
-      this.aiMetrics.successfulCalls++;
-      this.updateMetrics(Date.now() - startTime);
-
-      return response.data;
-    } catch (error) {
-      this.logger.error(
-        `Categorization error: ${error.message}`,
-        error.stack,
-      );
-      this.aiMetrics.failedCalls++;
-      return { category: 'OTHER', confidence: 0 };
-    }
+    // DISABLED: Old microservice categorization
+    // Return null to skip categorization (handled by OpenAI LLM now)
+    return null;
   }
 
   /**

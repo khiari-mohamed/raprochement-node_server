@@ -7,12 +7,14 @@ interface DiagnosticResult {
     missingTransactions: number;
     duplicates: number;
     dateGaps: string[];
+    explanation: string;
   };
   reconciliationHealth: {
     expectedMatchRate: number;
     actualMatchRate: number;
     coverageRate: number;
     suspenseCategories: Record<string, number>;
+    healthStatus: string;
   };
   impactAnalysis: {
     high: { count: number; total: number };
@@ -24,6 +26,12 @@ interface DiagnosticResult {
     hasPattern: boolean;
     patternDescription: string;
   };
+  missingTransactionsSample: Array<{
+    date: string;
+    description: string;
+    amount: number;
+    type: string;
+  }>;
   recommendations: Array<{
     text: string;
     priority: number;
@@ -54,11 +62,14 @@ export class DiagnosticService {
     );
     const impactAnalysis = this.analyzeImpact(unmatchedBank);
     const temporalPatterns = this.detectTemporalPatterns(unmatchedBank);
+    const missingTransactionsSample = this.getMissingTransactionsSample(unmatchedBank);
     const { recommendations, criticalIssues } = this.generateRecommendations(
       dataQuality,
       reconciliationHealth,
       impactAnalysis,
       temporalPatterns,
+      bankTransactions.length,
+      accountingTransactions.length,
     );
 
     return {
@@ -66,6 +77,7 @@ export class DiagnosticService {
       reconciliationHealth,
       impactAnalysis,
       temporalPatterns,
+      missingTransactionsSample,
       recommendations,
       criticalIssues,
     };
@@ -88,12 +100,30 @@ export class DiagnosticService {
     const bankComplete = bankDuplicates === 0 && dateGaps.length === 0;
     const accountingComplete = accountingDuplicates === 0 && missingTransactions < 5;
 
+    let explanation = '';
+    if (missingTransactions > 0) {
+      const ratio = (accounting.length / bank.length * 100).toFixed(1);
+      explanation = `📊 DATA ANALYSIS:\n` +
+        `• Bank Statement: ${bank.length} transactions (COMPLETE)\n` +
+        `• Accounting Ledger: ${accounting.length} entries (${ratio}% of bank)\n` +
+        `• Expected: ~${Math.floor(bank.length * 0.8)} entries\n` +
+        `• Missing: ~${missingTransactions} entries\n\n` +
+        `💡 EXPLANATION:\n` +
+        `This is NORMAL if your accounting ledger export is incomplete.\n` +
+        `Bank statements contain ALL transactions, but accounting may have:\n` +
+        `  - Transactions in different accounts\n` +
+        `  - Pending/unposted entries\n` +
+        `  - Transactions in different periods\n\n` +
+        `✅ SOLUTION: Export COMPLETE accounting ledger for the same period.`;
+    }
+
     return {
       bankComplete,
       accountingComplete,
       missingTransactions,
       duplicates: bankDuplicates + accountingDuplicates,
       dateGaps,
+      explanation,
     };
   }
 
@@ -108,11 +138,17 @@ export class DiagnosticService {
     const unmatchedBank = bank.filter(t => !matchedBankIds.has(t.id));
     const suspenseCategories = this.categorizeSuspense(unmatchedBank);
 
+    let healthStatus = 'GOOD';
+    if (actualMatchRate < 10) healthStatus = 'CRITICAL';
+    else if (actualMatchRate < 30) healthStatus = 'POOR';
+    else if (actualMatchRate < 60) healthStatus = 'FAIR';
+
     return {
       expectedMatchRate,
       actualMatchRate,
       coverageRate,
       suspenseCategories,
+      healthStatus,
     };
   }
 
@@ -193,26 +229,55 @@ export class DiagnosticService {
     };
   }
 
+  private getMissingTransactionsSample(unmatchedBank: any[]) {
+    return unmatchedBank
+      .sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))
+      .slice(0, 20)
+      .map(tx => ({
+        date: new Date(tx.date).toISOString().split('T')[0],
+        description: tx.description?.substring(0, 60) || 'N/A',
+        amount: tx.amount,
+        type: this.detectTransactionType(tx.description),
+      }));
+  }
+
+  private detectTransactionType(desc: string): string {
+    if (!desc) return 'UNKNOWN';
+    const d = desc.toUpperCase();
+    if (d.includes('VIREMENT')) return 'TRANSFER';
+    if (d.includes('CHEQUE') || d.includes('CHQ')) return 'CHECK';
+    if (d.includes('PRELEVEMENT')) return 'DEBIT';
+    if (d.includes('COMMISSION')) return 'FEE';
+    if (d.includes('AGIOS')) return 'INTEREST';
+    return 'OTHER';
+  }
+
   private generateRecommendations(
     dataQuality: any, 
     reconciliationHealth: any,
     impactAnalysis: any,
     temporalPatterns: any,
+    bankCount: number,
+    accountingCount: number,
   ) {
     const recommendations: Array<{ text: string; priority: number; category: string }> = [];
     const criticalIssues: string[] = [];
 
     if (dataQuality.missingTransactions > 10) {
+      const ratio = (accountingCount / bankCount * 100).toFixed(1);
       criticalIssues.push(
-        `⚠️ CRITICAL: ${dataQuality.missingTransactions} transactions appear to be missing from accounting records`,
+        `⚠️ CRITICAL: Accounting ledger incomplete (${accountingCount} entries vs ${bankCount} bank transactions = ${ratio}%)`,
+      );
+      criticalIssues.push(
+        `💡 This is NOT a system error - your accounting export is missing ~${dataQuality.missingTransactions} entries`,
       );
       recommendations.push({
-        text: 'Verify that all bank transactions have been recorded in the accounting system',
+        text: `Export COMPLETE accounting ledger with ALL accounts for the period (currently only ${ratio}% complete)`,
         priority: 3,
         category: 'data_completeness',
       });
       recommendations.push({
-        text: 'Check if transactions are booked in other accounts or periods',
+        text: 'Verify transactions are not booked in other accounts or periods',
         priority: 3,
         category: 'data_completeness',
       });

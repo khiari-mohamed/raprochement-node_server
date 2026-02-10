@@ -49,12 +49,13 @@ class AIEnhancer:
                 from openai import OpenAI as OpenAIClient
                 self.deepseek_client = OpenAIClient(
                     base_url="https://router.huggingface.co/v1",
-                    api_key=self.hf_token
+                    api_key=self.hf_token,
+                    timeout=1800.0  # 30 minutes
                 )
                 # Test the client
                 print(f"[DEBUG] Testing DeepSeek connection...")
                 test_response = self.deepseek_client.chat.completions.create(
-                    model="deepseek-ai/DeepSeek-V3.2:novita",
+                    model="deepseek-ai/DeepSeek-V3",
                     messages=[{"role": "user", "content": "test"}],
                     max_tokens=5
                 )
@@ -67,7 +68,10 @@ class AIEnhancer:
         
         if CLAUDE_AVAILABLE and self.claude_key:
             try:
-                self.claude_client = anthropic.Anthropic(api_key=self.claude_key)
+                self.claude_client = anthropic.Anthropic(
+                    api_key=self.claude_key,
+                    timeout=1800.0  # 30 minutes
+                )
                 print(f"[DEBUG] Claude client initialized successfully")
             except Exception as e:
                 print(f"[ERROR] Failed to initialize Claude: {e}")
@@ -211,10 +215,11 @@ Return JSON: {{"account": "512000", "confidence": 0.80}}"""
         if self.deepseek_client:
             try:
                 response = self.deepseek_client.chat.completions.create(
-                    model="deepseek-ai/DeepSeek-V3.2:novita",
+                    model="deepseek-ai/DeepSeek-V3",
                     messages=[{"role": "user", "content": prompt}],
                     max_tokens=max_tokens,
-                    temperature=0.1
+                    temperature=0.1,
+                    timeout=1800.0
                 )
                 return response.choices[0].message.content
             except Exception as e:
@@ -272,10 +277,11 @@ Return JSON: {{"account": "512000", "confidence": 0.80}}"""
                 try:
                     print("[DEBUG] Layer 1: Calling DeepSeek...")
                     response = self.deepseek_client.chat.completions.create(
-                        model="deepseek-ai/DeepSeek-V3.2:novita",
+                        model="deepseek-ai/DeepSeek-V3",
                         messages=[{"role": "user", "content": prompt}],
                         max_tokens=4000,
-                        temperature=0.1
+                        temperature=0.1,
+                        timeout=1800.0
                     )
                     deepseek_result = self._parse_extraction_response(response.choices[0].message.content, file_type, text)
                     if deepseek_result and len(deepseek_result) > 0:

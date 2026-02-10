@@ -254,6 +254,19 @@ export class MatchingService {
         diagnosticResult.criticalIssues.forEach(issue => this.logger.warn(issue));
       }
 
+      // Log data quality explanation
+      if (diagnosticResult.dataQuality.explanation) {
+        this.logger.log('\n' + diagnosticResult.dataQuality.explanation);
+      }
+
+      // Log missing transactions sample
+      if (diagnosticResult.missingTransactionsSample.length > 0) {
+        this.logger.log('\n=== TOP 20 MISSING TRANSACTIONS (by amount) ===');
+        diagnosticResult.missingTransactionsSample.forEach((tx, i) => {
+          this.logger.log(`  ${i+1}. [${tx.type}] ${tx.date} | ${tx.description} | ${tx.amount.toFixed(2)} TND`);
+        });
+      }
+
       // Log high-priority recommendations
       if (diagnosticResult.recommendations.length > 0) {
         this.logger.log('=== RECOMMENDATIONS (by priority) ===');
@@ -568,13 +581,13 @@ export class MatchingService {
     const matches: any[] = [];
     const usedAccountingIds = new Set<string>();
 
+    // Process ALL transactions (no batching)
     for (const bankTx of bankTransactions) {
       if (bankTx.description?.toUpperCase().includes('SOLDE')) continue;
 
-      // 4-LAYER AI MATCHING SYSTEM (like upload logic)
       const bestMatch = await this.find4LayerMatch(bankTx, accountingTransactions, usedAccountingIds);
 
-      if (bestMatch) {
+      if (bestMatch && !usedAccountingIds.has(bestMatch.transaction.id)) {
         matches.push(this.createMatch(bankTx, bestMatch.transaction, bestMatch.score, bestMatch.rule));
         usedAccountingIds.add(bestMatch.transaction.id);
         this.logger.log(`  ✓ ${bestMatch.layer}: ${bankTx.description?.substring(0, 40)} → ${bestMatch.transaction.description?.substring(0, 40)} (${(bestMatch.score * 100).toFixed(0)}%)`);
@@ -584,60 +597,64 @@ export class MatchingService {
     return matches;
   }
 
-  // 4-LAYER AI MATCHING SYSTEM (Backend → DeepSeek → Claude → Regex Cross-Validation)
+  // 4-LAYER AI MATCHING SYSTEM (All layers process ALL data, then judge picks best)
   private async find4LayerMatch(
     bankTx: any,
     accountingTransactions: any[],
     usedAccountingIds: Set<string>
   ): Promise<{ transaction: any; score: number; rule: string; layer: string } | null> {
     
-    // EDGE CASE 1: Expand candidate pool for better matching
     const candidates = accountingTransactions.filter(accTx => {
       if (usedAccountingIds.has(accTx.id)) return false;
       
       const amountDiff = Math.abs(bankTx.amount - accTx.amount);
       const dateDiff = Math.abs(bankTx.date.getTime() - accTx.date.getTime()) / 86400000;
       
-      // EDGE CASE 2: Relaxed tolerance for small amounts (commissions, fees)
       const isSmallAmount = Math.abs(bankTx.amount) < 100;
-      const amountTolerance = isSmallAmount ? this.rules.amountTolerance * 5 : this.rules.amountTolerance * 3;
-      
-      // EDGE CASE 3: Extended date window for month-end transactions
-      const isMonthEnd = bankTx.date.getDate() >= 25 || accTx.date.getDate() >= 25;
-      const dateWindow = isMonthEnd ? this.rules.fuzzyDateToleranceDays + 7 : this.rules.fuzzyDateToleranceDays;
+      const amountTolerance = isSmallAmount ? this.rules.amountTolerance * 10 : this.rules.amountTolerance * 5;
+      const dateWindow = 14;
       
       return amountDiff <= amountTolerance && dateDiff <= dateWindow;
     });
 
     if (candidates.length === 0) return null;
 
-    // LAYER 1: Backend Logic (Semantic + Levenshtein)
-    const layer1Result = this.layer1BackendLogic(bankTx, candidates);
-    
-    // LAYER 2: DeepSeek AI
-    const layer2Result = await this.layer2DeepSeekAI(bankTx, candidates);
-    
-    // LAYER 3: Claude AI
-    const layer3Result = await this.layer3ClaudeAI(bankTx, candidates);
-    
-    // LAYER 4: Regex Cross-Validation
+    // ALL LAYERS PROCESS ALL DATA
+    const layer1Result = await this.layer1OpenAILLM(bankTx, candidates);
+    const layer2Result = this.layer2BackendLogic(bankTx, candidates);
     const layer4Result = this.layer4RegexValidation(bankTx, candidates);
-    
-    // 🆕 LAYER 5: Historical Pattern
-    const layer5Result = await this.layer5HistoricalPattern(bankTx, candidates);
 
-    // CROSS-VALIDATION: Compare all 5 results and pick the best (Layer 5 added)
+    // JUDGE: Pick best result based on weights
     return this.crossValidateResults([
-      { result: layer1Result, layer: 'Backend Logic', weight: 0.20 },
-      { result: layer2Result, layer: 'DeepSeek AI', weight: 0.25 },
-      { result: layer3Result, layer: 'Claude AI', weight: 0.25 },
+      { result: layer1Result, layer: 'OpenAI LLM', weight: 0.60 },
+      { result: layer2Result, layer: 'Backend Logic', weight: 0.25 },
       { result: layer4Result, layer: 'Regex Validation', weight: 0.15 },
-      { result: layer5Result, layer: 'Historical Pattern', weight: 0.15 },
     ]);
   }
 
-  // LAYER 1: Backend Logic (Semantic Similarity)
-  private layer1BackendLogic(bankTx: any, candidates: any[]): { transaction: any; score: number } | null {
+  // LAYER 1: OpenAI LLM Matching (PRIMARY)
+  private async layer1OpenAILLM(bankTx: any, candidates: any[]): Promise<{ transaction: any; score: number } | null> {
+    try {
+      const result = await this.multiEngineMatcher.matchWithOpenAI(
+        bankTx.description,
+        candidates.map(c => c.description),
+        { amount: bankTx.amount, date: bankTx.date }
+      );
+
+      if (result && result.matchIndex >= 0 && result.confidence >= 0.38) {
+        return {
+          transaction: candidates[result.matchIndex],
+          score: result.confidence,
+        };
+      }
+    } catch (error) {
+      this.logger.warn(`OpenAI LLM failed: ${error.message}`);
+    }
+    return null;
+  }
+
+  // LAYER 2: Backend Logic (Semantic Similarity)
+  private layer2BackendLogic(bankTx: any, candidates: any[]): { transaction: any; score: number } | null {
     let bestMatch: any = null;
     let bestScore = 0;
 
@@ -686,7 +703,7 @@ export class MatchingService {
       const referenceScore = this.calculateReferenceScore(bankTx, accTx) * 0.10;
       const score = amountScore + dateScore + labelScore + referenceScore;
 
-      if (score > bestScore && score >= 0.55) {
+      if (score > bestScore && score >= 0.32) {
         bestScore = score;
         bestMatch = accTx;
       }
@@ -704,7 +721,7 @@ export class MatchingService {
         { amount: bankTx.amount, date: bankTx.date }
       );
 
-      if (result && result.matchIndex >= 0 && result.confidence >= 0.6) {
+      if (result && result.matchIndex >= 0 && result.confidence >= 0.38) {
         return {
           transaction: candidates[result.matchIndex],
           score: result.confidence,
@@ -716,7 +733,9 @@ export class MatchingService {
     return null;
   }
 
-  // LAYER 3: Claude AI Matching
+  // 🔧 DISABLED: LAYER 3: Claude AI Matching (old microservice fallback)
+  // Keeping code for reference but not using it anymore
+  /*
   private async layer3ClaudeAI(bankTx: any, candidates: any[]): Promise<{ transaction: any; score: number } | null> {
     try {
       const result = await this.multiEngineMatcher.matchWithClaude(
@@ -736,6 +755,7 @@ export class MatchingService {
     }
     return null;
   }
+  */
 
   // LAYER 4: Regex Cross-Validation
   private layer4RegexValidation(bankTx: any, candidates: any[]): { transaction: any; score: number } | null {
@@ -786,7 +806,7 @@ export class MatchingService {
         score += 0.1;
       }
 
-      if (score > bestScore && score >= 0.45) {
+      if (score > bestScore && score >= 0.28) {
         bestScore = score;
         bestMatch = accTx;
       }
@@ -903,11 +923,11 @@ export class MatchingService {
 
     for (const [txId, entry] of voteMap.entries()) {
       // EDGE CASE 9: Enhanced consensus bonus (more layers = higher confidence)
-      const consensusBonus = entry.votes > 1 ? 0.12 * (entry.votes - 1) : 0;
+      const consensusBonus = entry.votes > 1 ? 0.15 * (entry.votes - 1) : 0;
       
       // EDGE CASE 10: High confidence bonus (if all layers agree with high scores)
       const avgRawScore = entry.rawScores.reduce((a, b) => a + b, 0) / entry.rawScores.length;
-      const highConfidenceBonus = avgRawScore >= 0.75 && entry.votes >= 2 ? 0.08 : 0;
+      const highConfidenceBonus = avgRawScore >= 0.70 && entry.votes >= 2 ? 0.10 : 0;
       
       const finalScore = entry.totalScore + consensusBonus + highConfidenceBonus;
 
@@ -918,7 +938,7 @@ export class MatchingService {
     }
 
     // EDGE CASE 11: Lower threshold for multi-layer consensus
-    const threshold = bestEntry && bestEntry.votes >= 3 ? 0.45 : 0.5;
+    const threshold = bestEntry && bestEntry.votes >= 2 ? 0.30 : 0.35;
     
     if (!bestEntry || bestScore < threshold) return null;
 

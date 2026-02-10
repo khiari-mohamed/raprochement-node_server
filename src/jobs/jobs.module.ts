@@ -3,6 +3,7 @@ import { BullModule } from '@nestjs/bull';
 import { FileProcessorConsumer } from './file-processor.consumer';
 import { ReconciliationConsumer } from './reconciliation.consumer';
 import { AiClientModule } from '../ai-client/ai-client.module';
+import { LlmModule } from '../llm/llm.module';
 import { PrismaModule } from '../prisma/prisma.module';
 import { ValidationModule } from '../validation/validation.module';
 import { ReconciliationModule } from '../reconciliation/reconciliation.module';
@@ -14,6 +15,7 @@ import { ReconciliationModule } from '../reconciliation/reconciliation.module';
       { name: 'reconciliation' },
     ),
     AiClientModule,
+    LlmModule,
     PrismaModule,
     ValidationModule,
     ReconciliationModule,

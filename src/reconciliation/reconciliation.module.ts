@@ -17,6 +17,8 @@ import { LearningController } from './learning.controller';
 import { HistoricalPatternService } from './historical-pattern.service';
 import { StatisticalValidationService } from './statistical-validation.service';
 import { DiagnosticModule } from '../diagnostic/diagnostic.module';
+import { LlmModule } from '../llm/llm.module';
+import { EnhancedIntelligentMatcher } from './enhanced-intelligent-matcher.service';
 
 @Module({
   imports: [
@@ -24,6 +26,7 @@ import { DiagnosticModule } from '../diagnostic/diagnostic.module';
     RegularizationModule,
     AiClientModule,
     DiagnosticModule,
+    LlmModule,
     BullModule.registerQueue({ name: 'reconciliation' }),
   ],
   controllers: [ReconciliationController, LearningController],
@@ -39,6 +42,7 @@ import { DiagnosticModule } from '../diagnostic/diagnostic.module';
     LearningEngineService,
     HistoricalPatternService,
     StatisticalValidationService,
+    EnhancedIntelligentMatcher,
   ],
   exports: [ReconciliationService, AdvancedReconciliationService, GapCalculatorService],
 })
